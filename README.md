@@ -1,6 +1,8 @@
 TV Screensaver — README
 -----------------------
 
+Almost all of us are carrying a phone in our pocket these days and use it to take pictures we hardly ever consume. This project is intended to offer a way to consume some of these memories by displaying it on your livingroom tv when it is not being used.
+
 Overview
 --------
 This project displays pictures and videos from Google Drive on a TV as a screensaver using a Raspberry Pi 4. It:
