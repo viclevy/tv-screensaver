@@ -1,0 +1,3 @@
+google_drive:
+  folder_name: "Screensaver"
+  service_account_file: "./service_account.json"

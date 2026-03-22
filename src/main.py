@@ -1,0 +1,286 @@
+# main.py -- orchestrator for TV screensaver
+import os
+import random
+import time
+import logging
+import concurrent.futures
+from collections import deque
+from datetime import datetime, timedelta
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
+
+from config import TMP_DIR, ACTIVE_START_HOUR, ACTIVE_END_HOUR, TURN_ON_SCHEDULE, TURN_ON_WINDOW_MINUTES
+from google_drive import get_drive_service, list_media_files, download_media_item, get_folder_modified_time, check_connectivity
+from presence import PresenceMonitor
+from tv_control import tv_is_on, turn_tv_on, turn_tv_off, tv_input_is_pi, switch_to_pi_input
+from slideshow import SlideshowPlayer
+from logging_config import setup_logging
+
+logger = logging.getLogger(__name__)
+
+# ensure tmp dir
+os.makedirs(TMP_DIR, exist_ok=True)
+
+def is_within_active_hours():
+    """Return True if current time is within configured active hours."""
+    h = datetime.now().hour
+    return ACTIVE_START_HOUR <= h < ACTIVE_END_HOUR
+
+def _current_turn_on_slot():
+    """Return the slot start datetime if now falls within a scheduled turn-on window, else None."""
+    now = datetime.now()
+    for (h, m) in TURN_ON_SCHEDULE:
+        slot_start = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if slot_start <= now < slot_start + timedelta(minutes=TURN_ON_WINDOW_MINUTES):
+            return slot_start
+    return None
+
+def cleanup_tmp_dir():
+    """Remove any files from the temporary directory (best-effort)."""
+    try:
+        for fname in os.listdir(TMP_DIR):
+            path = os.path.join(TMP_DIR, fname)
+            if os.path.isfile(path):
+                os.remove(path)
+    except Exception:
+        logger.error("Error cleaning tmp dir")
+
+
+def main_loop():
+    """Primary orchestration loop: monitor presence, manage TV power and slideshows."""
+    # ensure logging is configured when this is invoked directly
+    if not logging.getLogger().handlers:
+        setup_logging()
+
+    logger.info("Starting screensaver main loop")
+    presence = PresenceMonitor()
+    player = SlideshowPlayer()
+
+    # Validate Google Drive connectivity before doing anything with the TV.
+    # Retry with back-off so transient network issues don't leave us stuck.
+    CONNECTIVITY_RETRY_DELAYS = [10, 30, 60, 120, 300]  # seconds
+    from config import FOLDER_NAME
+    service = get_drive_service()
+    folder_id = None
+    media_files = None
+
+    for attempt, delay in enumerate(CONNECTIVITY_RETRY_DELAYS, 1):
+        try:
+            folder_id, media_files = check_connectivity(service, FOLDER_NAME)
+            break
+        except Exception:
+            logger.warning(
+                "Drive connectivity check failed (attempt %d/%d), retrying in %ds",
+                attempt, len(CONNECTIVITY_RETRY_DELAYS), delay, exc_info=True,
+            )
+            time.sleep(delay)
+    else:
+        logger.error("Could not reach Google Drive after %d attempts. Exiting.", len(CONNECTIVITY_RETRY_DELAYS))
+        return
+
+    logger.info(f"Drive connectivity OK — {len(media_files)} media files")
+
+    folder_modified_time = get_folder_modified_time(service, folder_id)
+    CHANGE_CHECK_INTERVAL = 60    # seconds between quick folder-change checks
+    FULL_REFRESH_INTERVAL = 900   # seconds between forced full refreshes
+    SOURCE_RECHECK_INTERVAL = 15  # seconds between source checks while paused on non-Pi input
+    last_change_check = time.monotonic()
+    last_full_refresh = time.monotonic()
+
+    # Fair-shuffle deck: play every item exactly once before reshuffling.
+    # deque acts as the draw pile; when empty, refill from the full list.
+    def _new_deck(items):
+        deck = list(items)
+        random.shuffle(deck)
+        return deque(deck)
+
+    deck = _new_deck(media_files)
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    prefetch_future = None
+    prefetch_item = None
+    tv_status_future = None  # background TV check result
+    last_turn_on_attempt = None  # datetime of last scheduled turn-on attempt
+
+    def _check_tv_status():
+        """Run the slow TV checks (Samsung API + CEC scan) in a thread."""
+        on = tv_is_on()
+        src = tv_input_is_pi() if on else None
+        return on, src
+
+    try:
+        while True:
+            try:
+                now = time.monotonic()
+                needs_refresh = (now - last_full_refresh >= FULL_REFRESH_INTERVAL)
+
+                if not needs_refresh and now - last_change_check >= CHANGE_CHECK_INTERVAL:
+                    try:
+                        new_mod = get_folder_modified_time(service, folder_id)
+                        if new_mod != folder_modified_time:
+                            logger.info("Drive folder changed, refreshing media list")
+                            needs_refresh = True
+                            folder_modified_time = new_mod
+                    except Exception:
+                        logger.warning("Change check failed", exc_info=True)
+                    last_change_check = now
+
+                if needs_refresh:
+                    try:
+                        new_files = list_media_files(service, folder_id)
+                        folder_modified_time = get_folder_modified_time(service, folder_id)
+                        if new_files:
+                            old_ids = {f['id'] for f in media_files}
+                            new_ids = {f['id'] for f in new_files}
+                            if old_ids != new_ids:
+                                if prefetch_future is not None:
+                                    prefetch_future.cancel()
+                                    prefetch_future = None
+                                    prefetch_item = None
+                                media_files = new_files
+                                deck = _new_deck(media_files)
+                                logger.info(f"Media list changed — reshuffled deck: {len(media_files)} files")
+                            else:
+                                logger.debug(f"Media list unchanged ({len(media_files)} files), keeping deck")
+                    except Exception:
+                        logger.exception("Failed to refresh media list")
+                    last_full_refresh = now
+                    last_change_check = now
+
+                # Determine whether to show content.
+                # The TV status check (Samsung API + CEC scan) takes ~12s,
+                # so we run it in a background thread while the current image
+                # is still on screen.  On the first iteration (or after idle)
+                # we must run it synchronously.
+                if tv_status_future is not None:
+                    try:
+                        tv_on, source_status = tv_status_future.result(timeout=15)
+                    except Exception:
+                        logger.warning("Background TV status check failed", exc_info=True)
+                        tv_on, source_status = False, None
+                    tv_status_future = None
+                else:
+                    tv_on, source_status = _check_tv_status()
+
+                manual_override = tv_on and source_status is not False
+
+                if manual_override or (is_within_active_hours() and presence.is_occupied()):
+                    if not tv_on:
+                        slot = _current_turn_on_slot()
+                        if slot is not None and (last_turn_on_attempt is None or last_turn_on_attempt < slot):
+                            logger.info(f"Scheduled turn-on at {slot.hour}:{slot.minute:02d} -> turning TV on")
+                            last_turn_on_attempt = datetime.now()
+                            turn_tv_on()
+                            switch_to_pi_input()
+                            time.sleep(10)  # small delay for TV to wake
+                        else:
+                            logger.debug("TV off but outside scheduled turn-on window; waiting.")
+                            if prefetch_future is not None:
+                                prefetch_future.cancel()
+                                prefetch_future = None
+                                prefetch_item = None
+                            cleanup_tmp_dir()
+                            time.sleep(15)
+                            continue
+                    else:
+                        if manual_override:
+                            logger.info("Manual override: TV on with Pi source — showing content")
+                        else:
+                            logger.info("TV already on; starting/continuing slideshow")
+
+                    # During scheduled playback (not manual override), pause if
+                    # the source is definitively switched away from the Pi.
+                    # Skip this check during manual override because CEC
+                    # active-source reporting is unreliable for manual input
+                    # switches — it often returns None or False even when the
+                    # Pi input is actually selected.
+                    if not manual_override and source_status is False:
+                        logger.info("TV source switched away from Pi; pausing screensaver")
+                        if prefetch_future is not None:
+                            prefetch_future.cancel()
+                            prefetch_future = None
+                            prefetch_item = None
+                        cleanup_tmp_dir()
+                        time.sleep(SOURCE_RECHECK_INTERVAL)
+                        continue
+                    if source_status is None:
+                        logger.debug("Could not determine active TV source; continuing slideshow")
+
+                    # Draw next item from the deck
+                    if prefetch_future is not None:
+                        media_item = prefetch_item
+                        try:
+                            local = prefetch_future.result()
+                        except Exception:
+                            logger.error("Prefetch failed for %s", media_item.get("name"))
+                            prefetch_future = None
+                            prefetch_item = None
+                            continue
+                        prefetch_future = None
+                        prefetch_item = None
+                    else:
+                        if not deck:
+                            deck = _new_deck(media_files)
+                            logger.info("All media shown — reshuffled deck")
+                        media_item = deck.popleft()
+                        logger.info(f"Downloading: {media_item.get('name')} ({len(media_files) - len(deck)}/{len(media_files)})")
+                        try:
+                            local = download_media_item(media_item)
+                        except Exception:
+                            logger.error("Download failed for item %s", media_item.get("name"))
+                            continue
+
+                    # Kick off prefetch of next item in the background
+                    if not deck:
+                        deck = _new_deck(media_files)
+                        logger.info("All media shown — reshuffled deck")
+                    prefetch_item = deck.popleft()
+                    logger.info(f"Prefetching: {prefetch_item.get('name')} ({len(media_files) - len(deck)}/{len(media_files)})")
+                    prefetch_future = executor.submit(download_media_item, prefetch_item)
+
+                    # Display current item (prefetch and TV status check run concurrently)
+                    tv_status_future = executor.submit(_check_tv_status)
+                    mime = media_item.get("mimeType", "") or ""
+                    if mime.startswith("image"):
+                        logger.info(f"Displaying: {media_item.get('name')}")
+                        player.display_image(local, media_item.get("takenTime"))
+                    elif mime.startswith("video"):
+                        logger.info(f"Playing: {media_item.get('name')}")
+                        player.play_video(local, media_item.get("takenTime"))
+                    else:
+                        logger.warning("Unknown mime type: %s", mime)
+
+                    # Clean up the file we just displayed
+                    try:
+                        os.remove(local)
+                    except Exception:
+                        logger.error("Failed to remove downloaded file %s", local)
+
+                    # brief pause then next media
+                    time.sleep(1)
+                else:
+                    # not occupied or outside schedule, and no manual override
+                    # -> ensure TV off only if Pi didn't trigger a manual override
+                    if tv_is_on():
+                        logger.info("Not occupied or outside hours -> turning TV off")
+                        turn_tv_off()
+                    else:
+                        logger.debug("Idle (no motion or outside hours).")
+                    # cancel any in-flight prefetch and clean temp dir
+                    if prefetch_future is not None:
+                        prefetch_future.cancel()
+                        prefetch_future = None
+                        prefetch_item = None
+                    cleanup_tmp_dir()
+                    time.sleep(15)
+            except Exception:
+                logger.exception("Loop exception")
+                time.sleep(5)
+    finally:
+        executor.shutdown(wait=False)
+        player.cleanup()
+
+if __name__ == "__main__":
+    main_loop()

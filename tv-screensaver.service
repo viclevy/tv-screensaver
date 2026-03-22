@@ -1,0 +1,21 @@
+[Unit]
+Description=TV Screensaver Service
+After=network-online.target systemd-logind.service
+Wants=network-online.target
+
+[Service]
+User=vic
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+StandardInput=tty
+StandardOutput=journal+console
+StandardError=journal+console
+WorkingDirectory=/home/vic/workspaces/tv-screensaver
+Environment="SDL_VIDEODRIVER=kmsdrm" "SDL_NOMOUSE=1" "PYTHONUNBUFFERED=1"
+ExecStart=/home/vic/workspaces/tv-screensaver/.venv/bin/python -u /home/vic/workspaces/tv-screensaver/src/main.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

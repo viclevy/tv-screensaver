@@ -1,0 +1,28 @@
+#google-auth==2.24.0
+google-auth
+
+#google-auth-oauthlib==1.2.0
+google-auth-oauthlib
+
+#google-api-python-client==2.84.0
+google-api-python-client
+
+#paho-mqtt==1.6.1
+paho-mqtt
+
+#pygame-ce==2.5.7
+pygame-ce
+
+#Pillow==12.1.1
+Pillow
+
+#requests==2.31.0
+requests
+
+#python-dotenv for environment variable loading
+python-dotenv
+
+# Developer dependencies
+pytest
+samsungctl[websocket]
+websocket-client
