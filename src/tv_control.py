@@ -81,7 +81,10 @@ def tv_input_is_pi():
       - None: could not determine source status (e.g. manual switch via remote)
     """
     try:
-        cmd = 'echo "scan" | cec-client -s'
+        # -d 1 suppresses the verbose CEC initialization that cec-client
+        # performs at higher debug levels, including Active Source broadcasts
+        # that would switch the TV's input to the Pi.
+        cmd = 'echo "scan" | cec-client -s -d 1'
         p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
         out = (p.stdout or "") + (p.stderr or "")
         if not out.strip():

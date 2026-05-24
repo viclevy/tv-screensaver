@@ -16,6 +16,9 @@ pygame-ce
 #Pillow==12.1.1
 Pillow
 
+#pillow-heif (HEIC/HEIF support)
+pillow-heif
+
 #requests==2.31.0
 requests
 

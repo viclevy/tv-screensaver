@@ -164,7 +164,12 @@ def main_loop():
                 else:
                     tv_on, source_status = _check_tv_status()
 
-                manual_override = tv_on and source_status is not False
+                # Only treat as "manual override" when CEC explicitly confirms the Pi
+                # is the active source (source_status is True).  Treating an
+                # indeterminate result (None) as True caused the screensaver to run
+                # — and CEC to broadcast Active Source — any time the TV was on,
+                # regardless of whether a game or stream was in use.
+                manual_override = tv_on and source_status is True
 
                 if manual_override or (is_within_active_hours() and presence.is_occupied()):
                     if not tv_on:
@@ -182,6 +187,7 @@ def main_loop():
                                 prefetch_future = None
                                 prefetch_item = None
                             cleanup_tmp_dir()
+                            player.clear_screen()
                             time.sleep(15)
                             continue
                     else:
@@ -203,6 +209,7 @@ def main_loop():
                             prefetch_future = None
                             prefetch_item = None
                         cleanup_tmp_dir()
+                        player.clear_screen()
                         time.sleep(SOURCE_RECHECK_INTERVAL)
                         continue
                     if source_status is None:
@@ -274,6 +281,7 @@ def main_loop():
                         prefetch_future = None
                         prefetch_item = None
                     cleanup_tmp_dir()
+                    player.clear_screen()
                     time.sleep(15)
             except Exception:
                 logger.exception("Loop exception")

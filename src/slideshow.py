@@ -7,6 +7,8 @@ import logging
 from datetime import datetime
 
 from PIL import Image, ImageOps
+import pillow_heif
+pillow_heif.register_heif_opener()
 
 os.environ.setdefault('SDL_VIDEODRIVER', 'kmsdrm')
 os.environ.setdefault('SDL_NOMOUSE', '1')
@@ -92,6 +94,14 @@ class SlideshowPlayer:
             canvas.blit(text_surface, (bx + TEXT_PADDING_X, by + TEXT_PADDING_Y))
 
         return canvas
+
+    def clear_screen(self):
+        """Fill the display with black (called when the screensaver goes idle)."""
+        try:
+            self.screen.fill((0, 0, 0))
+            pygame.display.flip()
+        except Exception:
+            logger.exception("clear_screen error")
 
     def display_image(self, path, creation_time_iso=None, duration=IMAGE_SECONDS):
         """Display an image fullscreen for duration seconds with timestamp overlay."""
