@@ -1,8 +1,28 @@
 # tv_control.py
+import socket
 import subprocess
 import re
 import requests
-from config import USE_TV_API_CHECK, TV_IP
+from config import USE_TV_API_CHECK, TV_HOSTNAME, TV_IP
+
+
+def _resolve_tv_ips():
+    """Return a list of IP addresses to try for the Samsung local API.
+
+    If TV_HOSTNAME is set the hostname is resolved via DNS/mDNS, which may
+    return multiple addresses (e.g. one for WiFi, one for wired Ethernet).
+    All of them are returned so the caller can try each until one responds.
+    Falls back to TV_IP when no hostname is configured.
+    """
+    if TV_HOSTNAME:
+        try:
+            infos = socket.getaddrinfo(TV_HOSTNAME, 8001, proto=socket.IPPROTO_TCP)
+            ips = list({info[4][0] for info in infos})  # deduplicate
+            if ips:
+                return ips
+        except OSError:
+            pass  # hostname unresolvable — fall through to TV_IP
+    return [TV_IP] if TV_IP else []
 
 
 def _get_local_cec_logical_address(scan_output):
@@ -34,24 +54,26 @@ def tv_is_on():
     Secondary optional check: Samsung local API (if USE_TV_API_CHECK and TV_IP set).
     Returns True if TV is on; False otherwise.
     """
-    # Optionally use Samsung local API if user wants it
-    if USE_TV_API_CHECK and TV_IP:
-        try:
-            r = requests.get(f"http://{TV_IP}:8001/api/v2/", timeout=2)
-            if r.status_code == 200:
-                data = r.json()
-                # older/newer Samsung TVs expose slightly different shapes; support both
-                power_state = None
-                if isinstance(data, dict):
-                    dev = data.get("device")
-                    if isinstance(dev, dict):
-                        power_state = dev.get("PowerState")
-                    if not power_state:
-                        power_state = data.get("powerState") or data.get("PowerState")
-                if power_state:
-                    return str(power_state).lower() == "on"
-        except Exception:
-            pass
+    # Optionally use Samsung local API if user wants it.
+    # Try every resolved IP (covers both WiFi and wired Ethernet addresses).
+    if USE_TV_API_CHECK:
+        for ip in _resolve_tv_ips():
+            try:
+                r = requests.get(f"http://{ip}:8001/api/v2/", timeout=2)
+                if r.status_code == 200:
+                    data = r.json()
+                    # older/newer Samsung TVs expose slightly different shapes; support both
+                    power_state = None
+                    if isinstance(data, dict):
+                        dev = data.get("device")
+                        if isinstance(dev, dict):
+                            power_state = dev.get("PowerState")
+                        if not power_state:
+                            power_state = data.get("powerState") or data.get("PowerState")
+                    if power_state:
+                        return str(power_state).lower() == "on"
+            except Exception:
+                continue
 
     # fallback to cec-client
     try:

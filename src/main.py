@@ -103,6 +103,7 @@ def main_loop():
     prefetch_item = None
     tv_status_future = None  # background TV check result
     last_turn_on_attempt = None  # datetime of last scheduled turn-on attempt
+    last_slideshow_time: float | None = None  # monotonic time when content was last shown
 
     def _check_tv_status():
         """Run the slow TV checks (Samsung API + CEC scan) in a thread."""
@@ -156,7 +157,7 @@ def main_loop():
                 # we must run it synchronously.
                 if tv_status_future is not None:
                     try:
-                        tv_on, source_status = tv_status_future.result(timeout=15)
+                        tv_on, source_status = tv_status_future.result(timeout=25)
                     except Exception:
                         logger.warning("Background TV status check failed", exc_info=True)
                         tv_on, source_status = False, None
@@ -175,12 +176,41 @@ def main_loop():
                     if not tv_on:
                         slot = _current_turn_on_slot()
                         if slot is not None and (last_turn_on_attempt is None or last_turn_on_attempt < slot):
+                            # Before switching the TV's input, verify via CEC that no
+                            # other device (FireTV, Switch, etc.) is currently the active
+                            # source.  tv_is_on() can return False even when the TV is on
+                            # (Samsung API timeout / flaky CEC power query), which would
+                            # otherwise hijack a movie or game in progress.
+                            cec_src = tv_input_is_pi()
+                            if cec_src is False:
+                                logger.info(
+                                    "CEC shows another device is the active source; "
+                                    "TV is likely in use — skipping scheduled turn-on."
+                                )
+                                time.sleep(15)
+                                continue
                             logger.info(f"Scheduled turn-on at {slot.hour}:{slot.minute:02d} -> turning TV on")
                             last_turn_on_attempt = datetime.now()
                             turn_tv_on()
                             switch_to_pi_input()
                             time.sleep(10)  # small delay for TV to wake
                         else:
+                            # TV is off and outside the scheduled turn-on window.
+                            # If the slideshow was running very recently this is almost
+                            # certainly a false-negative from the unreliable TV check —
+                            # retry quickly rather than blacking out for 20+ minutes.
+                            SLIDESHOW_GRACE_SECONDS = 120
+                            recently_active = (
+                                last_slideshow_time is not None
+                                and time.monotonic() - last_slideshow_time < SLIDESHOW_GRACE_SECONDS
+                            )
+                            if recently_active:
+                                logger.debug(
+                                    "TV status check returned off, but slideshow was active "
+                                    "recently; retrying in 5 s."
+                                )
+                                time.sleep(5)
+                                continue
                             logger.debug("TV off but outside scheduled turn-on window; waiting.")
                             if prefetch_future is not None:
                                 prefetch_future.cancel()
@@ -258,6 +288,7 @@ def main_loop():
                         player.play_video(local, media_item.get("takenTime"))
                     else:
                         logger.warning("Unknown mime type: %s", mime)
+                    last_slideshow_time = time.monotonic()
 
                     # Clean up the file we just displayed
                     try:
@@ -270,7 +301,7 @@ def main_loop():
                 else:
                     # not occupied or outside schedule, and no manual override
                     # -> ensure TV off only if Pi didn't trigger a manual override
-                    if tv_is_on():
+                    if tv_on:
                         logger.info("Not occupied or outside hours -> turning TV off")
                         turn_tv_off()
                     else:

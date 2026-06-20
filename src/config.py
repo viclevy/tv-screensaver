@@ -41,4 +41,8 @@ ZERO_UNOCCUPIED_GRACE_SECONDS = 30 * 60   # 30 minutes after payload->0 (edit in
 
 # TV handling
 USE_TV_API_CHECK = os.getenv('USE_TV_API_CHECK', 'True').lower() in ('true', '1', 'yes')
-TV_IP = os.getenv('TV_IP', '')  # optional: set your TV local IP if USE_TV_API_CHECK=True
+# TV_HOSTNAME is preferred over TV_IP: the hostname is resolved to all current IP addresses
+# at check-time, so the TV is reachable whether it is on WiFi or wired Ethernet.
+# TV_IP is kept as a fallback when no hostname is configured.
+TV_HOSTNAME = os.getenv('TV_HOSTNAME', '')  # e.g. 'SamsungTV.local' or router DHCP name
+TV_IP = os.getenv('TV_IP', '')  # fallback static IP (used only when TV_HOSTNAME is unset)
