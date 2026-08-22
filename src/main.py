@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 # Load environment variables from .env file
 load_dotenv()
 
-from config import TMP_DIR, ACTIVE_START_HOUR, ACTIVE_END_HOUR, TURN_ON_SCHEDULE, TURN_ON_WINDOW_MINUTES
+from config import TMP_DIR, ACTIVE_START_HOUR, ACTIVE_END_HOUR, TURN_ON_SCHEDULE, WEEKEND_TURN_ON_SCHEDULE, TURN_ON_WINDOW_MINUTES
 from google_drive import get_drive_service, list_media_files, download_media_item, get_folder_modified_time, check_connectivity
 from presence import PresenceMonitor
 from tv_control import tv_is_on, turn_tv_on, turn_tv_off, tv_input_is_pi, switch_to_pi_input
@@ -31,7 +31,8 @@ def is_within_active_hours():
 def _current_turn_on_slot():
     """Return the slot start datetime if now falls within a scheduled turn-on window, else None."""
     now = datetime.now()
-    for (h, m) in TURN_ON_SCHEDULE:
+    slots = TURN_ON_SCHEDULE + WEEKEND_TURN_ON_SCHEDULE if now.weekday() >= 5 else TURN_ON_SCHEDULE
+    for (h, m) in slots:
         slot_start = now.replace(hour=h, minute=m, second=0, microsecond=0)
         if slot_start <= now < slot_start + timedelta(minutes=TURN_ON_WINDOW_MINUTES):
             return slot_start
@@ -104,6 +105,7 @@ def main_loop():
     tv_status_future = None  # background TV check result
     last_turn_on_attempt = None  # datetime of last scheduled turn-on attempt
     last_slideshow_time: float | None = None  # monotonic time when content was last shown
+    manual_override_active = False  # sticky: True once a manual (non-scheduled) session is confirmed
 
     def _check_tv_status():
         """Run the slow TV checks (Samsung API + CEC scan) in a thread."""
@@ -165,12 +167,27 @@ def main_loop():
                 else:
                     tv_on, source_status = _check_tv_status()
 
-                # Only treat as "manual override" when CEC explicitly confirms the Pi
-                # is the active source (source_status is True).  Treating an
-                # indeterminate result (None) as True caused the screensaver to run
-                # — and CEC to broadcast Active Source — any time the TV was on,
-                # regardless of whether a game or stream was in use.
-                manual_override = tv_on and source_status is True
+                # Manual override tracks whether the TV was turned on/switched to the
+                # Pi's input by something other than our own schedule.  It must be
+                # STICKY across loop iterations: CEC "active source" is a one-time
+                # announcement, not a held state, so it naturally decays back to
+                # indeterminate (None) within seconds of a device confirming it —
+                # even while that device is still genuinely the selected input (e.g.
+                # a photo is on screen and nothing is re-announcing over CEC).
+                # Recomputing this fresh from a single read each iteration meant an
+                # indeterminate read moments after a confirmed True would drop out of
+                # manual override and — outside the scheduled hours — cause the app to
+                # turn the TV off on someone actively watching it.  Only a DEFINITIVE
+                # signal should change the sticky state: True confirms it, False (another
+                # device confirmed active) or the TV being off clears it; None leaves it
+                # exactly as it was.
+                if not tv_on:
+                    manual_override_active = False
+                elif source_status is True:
+                    manual_override_active = True
+                elif source_status is False:
+                    manual_override_active = False
+                manual_override = manual_override_active
 
                 if manual_override or (is_within_active_hours() and presence.is_occupied()):
                     if not tv_on:

@@ -25,15 +25,18 @@ VIDEO_MAX_SECONDS = int(os.getenv('VIDEO_MAX_SECONDS', 30))
 
 # Active hours (local Pi time) in 24-hour clock — defines the window the screensaver is
 # allowed to run.  The TV will be turned OFF outside this window even if occupied.
-ACTIVE_START_HOUR = int(os.getenv('ACTIVE_START_HOUR', 13))  # 1 PM
+# Must be <= the earliest hour in TURN_ON_SCHEDULE/WEEKEND_TURN_ON_SCHEDULE below, since
+# a scheduled turn-on is only attempted while within this window.
+ACTIVE_START_HOUR = int(os.getenv('ACTIVE_START_HOUR', 12))  # noon
 ACTIVE_END_HOUR = int(os.getenv('ACTIVE_END_HOUR', 22))      # 10 PM
 
 # Scheduled turn-on slots: the screensaver will only initiate powering on the TV at these
 # times (24-hour clock).  Each slot has a TURN_ON_WINDOW_MINUTES window; one attempt is
 # made per slot per continuous run (if the user turns the TV off it stays off until the
-# next slot).
-TURN_ON_SCHEDULE = [(16, 0), (20, 0)]  # 4 PM and 8 PM (edit in config.py)
-TURN_ON_WINDOW_MINUTES = 30            # minutes after the slot time to allow a turn-on (edit in config.py)
+# next slot).  WEEKEND_TURN_ON_SCHEDULE adds extra slots on Saturday/Sunday only.
+TURN_ON_SCHEDULE = [(16, 0), (20, 0)]     # every day: 4 PM and 8 PM (edit in config.py)
+WEEKEND_TURN_ON_SCHEDULE = [(12, 0)]      # Sat & Sun only: also at noon (edit in config.py)
+TURN_ON_WINDOW_MINUTES = 30               # minutes after the slot time to allow a turn-on (edit in config.py)
 
 # Occupancy rules (seconds)
 MOTION_OCCUPIED_WINDOW_SECONDS = 35 * 60  # 35 minutes (edit in config.py)
