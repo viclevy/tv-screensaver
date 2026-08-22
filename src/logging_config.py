@@ -21,11 +21,13 @@ class _MaxLevelFilter(logging.Filter):
         return record.levelno <= self._level
 
 
-def setup_logging(level=logging.INFO):
+def setup_logging(level=None):
     """Configure root logger handlers: INFO -> stdout, WARNING+ -> stderr,
     all -> rotating log file.
 
     Call this once from the top-level entrypoints (scripts or main)."""
+    if level is None:
+        level = getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO)
     root = logging.getLogger()
     # remove existing handlers to make repeated calls idempotent
     for h in list(root.handlers):

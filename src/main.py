@@ -226,12 +226,15 @@ def main_loop():
                         else:
                             logger.info("TV already on; starting/continuing slideshow")
 
-                    # During scheduled playback (not manual override), pause if
-                    # the source is definitively switched away from the Pi.
-                    # Skip this check during manual override because CEC
-                    # active-source reporting is unreliable for manual input
-                    # switches — it often returns None or False even when the
-                    # Pi input is actually selected.
+                    # During scheduled playback (not manual override), pause only
+                    # when another device is DEFINITIVELY confirmed as the active
+                    # source.  CEC detection is frequently indeterminate (None) —
+                    # e.g. the user switched inputs via remote and no device
+                    # announced itself — so treat None as "assume OK to play"
+                    # rather than pausing; pausing on indeterminate reads leaves
+                    # the screensaver permanently blacked out whenever detection
+                    # can't get a definitive answer, which in practice is most
+                    # of the time.
                     if not manual_override and source_status is False:
                         logger.info("TV source switched away from Pi; pausing screensaver")
                         if prefetch_future is not None:
