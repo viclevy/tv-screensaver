@@ -1,6 +1,8 @@
 # main.py -- orchestrator for TV screensaver
 import os
 import random
+import signal
+import threading
 import time
 import logging
 import concurrent.futures
@@ -22,6 +24,18 @@ logger = logging.getLogger(__name__)
 
 # ensure tmp dir
 os.makedirs(TMP_DIR, exist_ok=True)
+
+# Set by SIGTERM/SIGINT so the main loop exits promptly and runs its cleanup.
+# pygame/SDL installs its own SIGTERM handler on init that swallows the signal
+# into an unread SDL_QUIT event, so `systemctl stop` would otherwise hang until
+# systemd's 90s timeout fires a SIGKILL. We re-register our handler *after*
+# SlideshowPlayer() (which calls pygame.init()) to take that back.
+_shutdown = threading.Event()
+
+
+def _request_shutdown(signum, _frame):
+    logger.info("Received %s — shutting down gracefully", signal.Signals(signum).name)
+    _shutdown.set()
 
 def is_within_active_hours():
     """Return True if current time is within configured active hours."""
@@ -59,6 +73,15 @@ def main_loop():
     presence = PresenceMonitor()
     player = SlideshowPlayer()
 
+    # Register AFTER pygame.init() (inside SlideshowPlayer) so our handlers win
+    # over the ones SDL installs for itself.
+    signal.signal(signal.SIGTERM, _request_shutdown)
+    signal.signal(signal.SIGINT, _request_shutdown)
+
+    def _sleep(seconds):
+        """Interruptible sleep. Returns True if shutdown has been requested."""
+        return _shutdown.wait(seconds)
+
     # Validate Google Drive connectivity before doing anything with the TV.
     # Retry with back-off so transient network issues don't leave us stuck.
     CONNECTIVITY_RETRY_DELAYS = [10, 30, 60, 120, 300]  # seconds
@@ -76,7 +99,10 @@ def main_loop():
                 "Drive connectivity check failed (attempt %d/%d), retrying in %ds",
                 attempt, len(CONNECTIVITY_RETRY_DELAYS), delay, exc_info=True,
             )
-            time.sleep(delay)
+            if _sleep(delay):
+                logger.info("Shutdown requested during Drive connectivity retry")
+                player.cleanup()
+                return
     else:
         logger.error("Could not reach Google Drive after %d attempts. Exiting.", len(CONNECTIVITY_RETRY_DELAYS))
         return
@@ -116,6 +142,8 @@ def main_loop():
     try:
         while True:
             try:
+                if _shutdown.is_set():
+                    break
                 now = time.monotonic()
                 needs_refresh = (now - last_full_refresh >= FULL_REFRESH_INTERVAL)
 
@@ -210,13 +238,14 @@ def main_loop():
                             # the only signal that's actually been shown to track reality.
                             if tv_is_on():
                                 logger.info("TV is actually already on — skipping scheduled turn-on.")
-                                time.sleep(15)
+                                if _sleep(15):
+                                    break
                                 continue
                             logger.info(f"Scheduled turn-on at {slot.hour}:{slot.minute:02d} -> turning TV on")
                             last_turn_on_attempt = datetime.now()
                             turn_tv_on()
                             switch_to_pi_input()
-                            time.sleep(10)  # small delay for TV to wake
+                            _sleep(10)  # small delay for TV to wake
                         else:
                             # TV is off and outside the scheduled turn-on window.
                             # If the slideshow was running very recently this is almost
@@ -232,7 +261,8 @@ def main_loop():
                                     "TV status check returned off, but slideshow was active "
                                     "recently; retrying in 5 s."
                                 )
-                                time.sleep(5)
+                                if _sleep(5):
+                                    break
                                 continue
                             logger.debug("TV off but outside scheduled turn-on window; waiting.")
                             if prefetch_future is not None:
@@ -241,7 +271,8 @@ def main_loop():
                                 prefetch_item = None
                             cleanup_tmp_dir()
                             player.clear_screen()
-                            time.sleep(15)
+                            if _sleep(15):
+                                break
                             continue
                     else:
                         if manual_override:
@@ -266,7 +297,8 @@ def main_loop():
                             prefetch_item = None
                         cleanup_tmp_dir()
                         player.clear_screen()
-                        time.sleep(SOURCE_RECHECK_INTERVAL)
+                        if _sleep(SOURCE_RECHECK_INTERVAL):
+                            break
                         continue
                     if source_status is None:
                         logger.debug("Could not determine active TV source; continuing slideshow")
@@ -303,6 +335,9 @@ def main_loop():
                     logger.info(f"Prefetching: {prefetch_item.get('name')} ({len(media_files) - len(deck)}/{len(media_files)})")
                     prefetch_future = executor.submit(download_media_item, prefetch_item)
 
+                    if _shutdown.is_set():
+                        break
+
                     # Display current item (prefetch and TV status check run concurrently)
                     tv_status_future = executor.submit(_check_tv_status)
                     mime = media_item.get("mimeType", "") or ""
@@ -323,7 +358,7 @@ def main_loop():
                         logger.error("Failed to remove downloaded file %s", local)
 
                     # brief pause then next media
-                    time.sleep(1)
+                    _sleep(1)
                 else:
                     # not occupied or outside schedule, and no manual override
                     # -> ensure TV off only if Pi didn't trigger a manual override
@@ -339,12 +374,16 @@ def main_loop():
                         prefetch_item = None
                     cleanup_tmp_dir()
                     player.clear_screen()
-                    time.sleep(15)
+                    if _sleep(15):
+                        break
             except Exception:
                 logger.exception("Loop exception")
-                time.sleep(5)
+                if _sleep(5):
+                    break
     finally:
+        logger.info("Main loop exiting — cleaning up")
         executor.shutdown(wait=False)
+        cleanup_tmp_dir()
         player.cleanup()
 
 if __name__ == "__main__":
