@@ -123,12 +123,12 @@ active source: no
     @patch('tv_control.subprocess.run')
     def test_turn_tv_on_calls_subprocess(self, mock_run):
         turn_tv_on()
-        mock_run.assert_called_once_with('echo "on 0" | cec-client -s -d 1', shell=True, timeout=5)
+        mock_run.assert_called_once_with('echo "on 0" | cec-client -s -d 1', shell=True, timeout=15)
 
     @patch('tv_control.subprocess.run')
     def test_turn_tv_off_calls_subprocess(self, mock_run):
         turn_tv_off()
-        mock_run.assert_called_once_with('echo "standby 0" | cec-client -s -d 1', shell=True, timeout=5)
+        mock_run.assert_called_once_with('echo "standby 0" | cec-client -s -d 1', shell=True, timeout=15)
 
 if __name__ == '__main__':
     unittest.main()
