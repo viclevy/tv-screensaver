@@ -9,8 +9,11 @@ PAMName=login
 TTYPath=/dev/tty1
 TTYReset=yes
 StandardInput=tty
-StandardOutput=journal+console
-StandardError=journal+console
+# App writes its own rotating file (src/logging_config.py). Keep the bulky
+# INFO stream out of the journal; keep stderr (warnings + crash tracebacks)
+# in the journal, bounded by /etc/systemd/journald.conf.d/00-limits.conf.
+StandardOutput=null
+StandardError=journal
 WorkingDirectory=/home/vic/workspaces/tv-screensaver
 Environment="SDL_VIDEODRIVER=kmsdrm" "SDL_NOMOUSE=1" "PYTHONUNBUFFERED=1"
 ExecStart=/home/vic/workspaces/tv-screensaver/.venv/bin/python -u /home/vic/workspaces/tv-screensaver/src/main.py

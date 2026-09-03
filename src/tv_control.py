@@ -1,4 +1,5 @@
 # tv_control.py
+import ipaddress
 import logging
 import socket
 import subprocess
@@ -9,23 +10,41 @@ from config import USE_TV_API_CHECK, TV_HOSTNAME, TV_IP
 logger = logging.getLogger(__name__)
 
 
+def _is_private_ip(ip):
+    try:
+        return ipaddress.ip_address(ip).is_private
+    except ValueError:
+        return False
+
+
 def _resolve_tv_ips():
     """Return a list of IP addresses to try for the Samsung local API.
 
     If TV_HOSTNAME is set the hostname is resolved via DNS/mDNS, which may
     return multiple addresses (e.g. one for WiFi, one for wired Ethernet).
     All of them are returned so the caller can try each until one responds.
-    Falls back to TV_IP when no hostname is configured.
+    Falls back to TV_IP when no hostname is configured, when resolution fails,
+    or when resolution "succeeds" but returns only public (non-LAN) addresses
+    — this happens if a router stops serving a local DNS/DHCP-hostname entry
+    for the TV and the query falls through to public DNS instead; a resolved
+    address is not necessarily a USEFUL one.
     """
     if TV_HOSTNAME:
         logger.debug("Resolving TV hostname: %s", TV_HOSTNAME)
         try:
             infos = socket.getaddrinfo(TV_HOSTNAME, 8001, proto=socket.IPPROTO_TCP)
-            ips = list({info[4][0] for info in infos})  # deduplicate
+            all_ips = list({info[4][0] for info in infos})  # deduplicate
+            ips = [ip for ip in all_ips if _is_private_ip(ip)]
             if ips:
                 logger.debug("Resolved %s -> %s", TV_HOSTNAME, ips)
                 return ips
-            logger.debug("Hostname %s resolved but returned no addresses", TV_HOSTNAME)
+            if all_ips:
+                logger.debug(
+                    "Hostname %s resolved to non-LAN address(es) %s — ignoring, falling back to TV_IP",
+                    TV_HOSTNAME, all_ips,
+                )
+            else:
+                logger.debug("Hostname %s resolved but returned no addresses", TV_HOSTNAME)
         except OSError as e:
             logger.debug("Hostname resolution failed for %s: %s — falling back to TV_IP", TV_HOSTNAME, e)
     if TV_IP:

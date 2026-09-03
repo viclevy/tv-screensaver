@@ -189,21 +189,27 @@ def main_loop():
                     manual_override_active = False
                 manual_override = manual_override_active
 
+                # Occupancy is checked (via is_within_active_hours()/presence.is_occupied()
+                # above) before any of the TV/CEC work below runs — if nobody's home and
+                # we're not already in a manual-override session, there's nothing to check.
                 if manual_override or (is_within_active_hours() and presence.is_occupied()):
                     if not tv_on:
                         slot = _current_turn_on_slot()
                         if slot is not None and (last_turn_on_attempt is None or last_turn_on_attempt < slot):
-                            # Before switching the TV's input, verify via CEC that no
-                            # other device (FireTV, Switch, etc.) is currently the active
-                            # source.  tv_is_on() can return False even when the TV is on
-                            # (Samsung API timeout / flaky CEC power query), which would
-                            # otherwise hijack a movie or game in progress.
-                            cec_src = tv_input_is_pi()
-                            if cec_src is False:
-                                logger.info(
-                                    "CEC shows another device is the active source; "
-                                    "TV is likely in use — skipping scheduled turn-on."
-                                )
+                            # Re-verify the TV is genuinely off immediately before turning
+                            # it on — tv_on above may be a few seconds stale (e.g. a
+                            # background check from the prior loop iteration).  We
+                            # deliberately do NOT use tv_input_is_pi()'s peripheral
+                            # "active source" data for this: CEC active source is a
+                            # one-time, latched announcement, not a live status.  A Fire TV
+                            # Stick on this bus has been observed reporting
+                            # "active source: yes" in 100% of samples across multiple days
+                            # regardless of whether the TV was actually on, so it cannot be
+                            # used to detect real-time usage — it permanently blocked every
+                            # scheduled turn-on.  tv_is_on()'s own polled power status is
+                            # the only signal that's actually been shown to track reality.
+                            if tv_is_on():
+                                logger.info("TV is actually already on — skipping scheduled turn-on.")
                                 time.sleep(15)
                                 continue
                             logger.info(f"Scheduled turn-on at {slot.hour}:{slot.minute:02d} -> turning TV on")
